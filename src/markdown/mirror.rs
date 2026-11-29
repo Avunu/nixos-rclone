@@ -21,7 +21,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use filetime::{FileTime, set_file_mtime};
 
 use super::convert;
 use super::moves::{self, Stem};
@@ -398,8 +397,8 @@ fn write_like(dst: &Path, bytes: &[u8], like: &Path) -> Result<()> {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
-        let m = fs::metadata(like)?;
-        set_file_mtime(&tmp, FileTime::from_last_modification_time(&m))?;
+        let mtime = fs::metadata(like)?.modified()?;
+        f.set_times(fs::FileTimes::new().set_modified(mtime))?;
         fs::rename(&tmp, dst)?;
         Ok(())
     })();
@@ -412,13 +411,18 @@ fn write_like(dst: &Path, bytes: &[u8], like: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     struct Fx {
         tmp: tempfile::TempDir,
     }
 
-    fn ft(secs: i64) -> FileTime {
-        FileTime::from_unix_time(secs, 123_456_789)
+    fn ft(secs: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::new(secs, 123_456_789)
+    }
+
+    fn set_mtime(p: impl AsRef<Path>, t: SystemTime) -> std::io::Result<()> {
+        fs::File::open(p)?.set_times(fs::FileTimes::new().set_modified(t))
     }
 
     impl Fx {
@@ -439,11 +443,11 @@ mod tests {
                 template: None,
             }
         }
-        fn md(&self, rel: &str, body: &str, mtime: i64) {
+        fn md(&self, rel: &str, body: &str, mtime: u64) {
             let p = self.tmp.path().join("vault").join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(&p, body).unwrap();
-            set_file_mtime(&p, ft(mtime)).unwrap();
+            set_mtime(&p, ft(mtime)).unwrap();
         }
         fn vault(&self, rel: &str) -> PathBuf {
             self.tmp.path().join("vault").join(rel)
@@ -506,7 +510,7 @@ mod tests {
         // The remote edit: a newer docx with new content.
         let edited = convert::md_to_docx("# Note\n\nv2 from the remote\n", None).unwrap();
         fs::write(f.docx("note.docx"), edited).unwrap();
-        set_file_mtime(f.docx("note.docx"), ft(9_000)).unwrap();
+        set_mtime(f.docx("note.docx"), ft(9_000)).unwrap();
 
         let out = m.docx_leads();
         assert_eq!(out.converted, 1);
@@ -610,7 +614,7 @@ mod tests {
 
         // Renamed and edited (new mtime, new basename): only identity can pair it.
         fs::rename(f.vault("Draft.md"), f.vault("Final.md")).unwrap();
-        set_file_mtime(f.vault("Final.md"), ft(8_000)).unwrap();
+        set_mtime(f.vault("Final.md"), ft(8_000)).unwrap();
         fs::create_dir_all(f.vault("Archive")).unwrap();
         fs::rename(f.vault("Statement.md"), f.vault("Archive/Statement.md")).unwrap();
 
@@ -660,13 +664,13 @@ mod tests {
         let m = f.mirror();
         m.md_leads();
         fs::write(f.docx("broken.docx"), b"not a docx").unwrap();
-        set_file_mtime(f.docx("broken.docx"), ft(9_000)).unwrap();
+        set_mtime(f.docx("broken.docx"), ft(9_000)).unwrap();
         fs::write(
             f.docx("fine.docx"),
             convert::md_to_docx("# Fine\n", None).unwrap(),
         )
         .unwrap();
-        set_file_mtime(f.docx("fine.docx"), ft(9_000)).unwrap();
+        set_mtime(f.docx("fine.docx"), ft(9_000)).unwrap();
         let out = m.docx_leads();
         assert_eq!((out.converted, out.failed), (1, 1));
         assert!(f.vault("fine.md").is_file());

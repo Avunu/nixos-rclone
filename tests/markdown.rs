@@ -2,13 +2,12 @@
 //! with the real daemon, a real `rclone rcd` and real inotify.
 
 use std::fs;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use filetime::{FileTime, set_file_mtime};
 use rclone_remotes::markdown::convert;
 
 mod common;
-use common::{Harness, Options, inode, put, read, tree};
+use common::{Harness, Options, inode, put, read, set_mtime, tree};
 
 const LIVE: Options = Options {
     settle: false,
@@ -177,15 +176,8 @@ async fn remote_changes_come_back_as_notes() {
     // Someone edits the document on the remote, and adds another.
     let edited = convert::md_to_docx("# Note\n\nv2 from Google Docs\n", None).unwrap();
     fs::write(h.remote.join("note.docx"), edited).unwrap();
-    let future = FileTime::from_unix_time(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64
-            + 120,
-        0,
-    );
-    set_file_mtime(h.remote.join("note.docx"), future).unwrap();
+    let future = SystemTime::now() + Duration::from_secs(120);
+    set_mtime(h.remote.join("note.docx"), future).unwrap();
     fs::write(
         h.remote.join("added remotely.docx"),
         convert::md_to_docx("# Added\n", None).unwrap(),
