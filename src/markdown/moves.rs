@@ -197,15 +197,19 @@ pub fn snapshot(dir: &Path, ext: &str) -> HashMap<Stem, FileId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filetime::{FileTime, set_file_mtime};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     struct Trees {
         tmp: tempfile::TempDir,
     }
 
     /// `secs`/`nanos` since the epoch, so mtimes are exact and comparable.
-    fn ft(secs: i64, nanos: u32) -> FileTime {
-        FileTime::from_unix_time(secs, nanos)
+    fn ft(secs: u64, nanos: u32) -> SystemTime {
+        UNIX_EPOCH + Duration::new(secs, nanos)
+    }
+
+    fn set_mtime(p: impl AsRef<Path>, t: SystemTime) -> std::io::Result<()> {
+        fs::File::open(p)?.set_times(fs::FileTimes::new().set_modified(t))
     }
 
     impl Trees {
@@ -221,11 +225,11 @@ mod tests {
             self.tmp.path().join("docx")
         }
         /// A file with a given mtime; a genuine move or rename keeps it.
-        fn mk(&self, side: &Path, rel: &str, mtime: FileTime) {
+        fn mk(&self, side: &Path, rel: &str, mtime: SystemTime) {
             let p = side.join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(&p, rel).unwrap();
-            set_file_mtime(&p, mtime).unwrap();
+            set_mtime(&p, mtime).unwrap();
         }
         fn pair(&self, prev: &HashMap<Stem, FileId>) -> Pairing {
             fs::create_dir_all(self.s()).unwrap();
@@ -365,7 +369,7 @@ mod tests {
             s.join("Annual Summary of Results and Outlook.md"),
         )
         .unwrap();
-        set_file_mtime(
+        set_mtime(
             s.join("Annual Summary of Results and Outlook.md"),
             ft(9_999, 0),
         )

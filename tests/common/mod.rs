@@ -5,7 +5,7 @@
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rclone_remotes::config::{File, PairConfig};
 use rclone_remotes::ctl::{self, Request, Response};
@@ -142,6 +142,11 @@ impl Drop for Harness {
         // Dropping the task drops the supervisor, which kills rcd.
         self.task.abort();
     }
+}
+
+/// Set a file's modification time, leaving its access time alone.
+pub fn set_mtime(path: impl AsRef<Path>, t: SystemTime) -> std::io::Result<()> {
+    fs::File::open(path)?.set_times(fs::FileTimes::new().set_modified(t))
 }
 
 pub fn put(dir: &Path, rel: &str, body: &str) {

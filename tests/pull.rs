@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use rclone_remotes::ctl::{Request, State};
 
 mod common;
-use common::{Harness, Options, put, read};
+use common::{Harness, Options, put, read, set_mtime};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn first_sync_resyncs_exactly_once_and_deletions_propagate() {
@@ -46,15 +46,8 @@ async fn remote_changes_are_pulled() {
     put(&h.remote, "from-remote.txt", "hello");
     // Newer than anything the pair has recorded.
     put(&h.remote, "keep.txt", "edited remotely");
-    let future = filetime::FileTime::from_unix_time(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64
-            + 60,
-        0,
-    );
-    filetime::set_file_mtime(h.remote.join("keep.txt"), future).unwrap();
+    let future = SystemTime::now() + Duration::from_secs(60);
+    set_mtime(h.remote.join("keep.txt"), future).unwrap();
 
     h.sync_ok().await;
     assert_eq!(
