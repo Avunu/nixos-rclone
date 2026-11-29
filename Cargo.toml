@@ -22,7 +22,7 @@ carta = { version = "=0.0.15", default-features = false, features = ["read-commo
 carta-core = "=0.0.15"
 clap = { version = "4", features = ["derive", "env"] }
 filetime = "0.2"
-notify = "8"
+notify = "9"
 notify-debouncer-full = "0.8"
 rclone-sdk = "=1.75.0"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case", "perf"] }
