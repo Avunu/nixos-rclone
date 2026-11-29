@@ -19,6 +19,10 @@ allow = [
   "Unicode-3.0",
   "Zlib",
   "CC0-1.0",
+  # aws-lc-sys (rustls, via rclone-sdk's reqwest 0.13) and subtle: permissive.
+  "BSD-3-Clause",
+  # webpki-root-certs (Mozilla's CA bundle, via reqwest 0.13): a permissive data licence.
+  "CDLA-Permissive-2.0",
 ]
 
 [bans]
