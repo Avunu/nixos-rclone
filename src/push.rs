@@ -17,11 +17,13 @@
 //! move or delete there, and until the pair has synced once (no listings)
 //! nothing is pushed at all.
 //!
-//! Uploads are not written into the listings. The next pull finds such a file
-//! new on both sides and, the two being identical, has nothing to do; for
-//! remotes that rewrite modtimes after an upload the settle pass reconciles.
-//! Until that pull, the set of paths pushed since the last one stands in for
-//! the listing (see [`Pusher::push`]).
+//! An upload of a file the listings already hold is recorded in them, as the
+//! local file that was sent and the remote file it became, so the next pull
+//! finds nothing changed (see [`Pusher::record_upload`]). A new file is not:
+//! the next pull finds it new on both sides and, the two being identical, has
+//! nothing to do. Until that pull, the set of paths pushed since the last one
+//! stands in for the listing (see [`Pusher::push`]). For remotes that rewrite
+//! modtimes after an upload, the settle pass reconciles either way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -32,7 +34,7 @@ use anyhow::{Context, Result};
 
 use crate::filter::Filter;
 use crate::identity::{self, Snapshot};
-use crate::listing::Listing;
+use crate::listing::{EntryStat, Listing};
 use crate::watch::Change;
 
 /// How long a rename the server keeps failing is retried before giving up on it.
@@ -67,6 +69,9 @@ pub trait Remote: Send + Sync {
     fn delete_file(&self, rel: &str) -> impl Future<Output = Result<(), OpError>> + Send;
     /// Remove an empty directory; failing because it is not empty is expected.
     fn remove_dir(&self, rel: &str) -> impl Future<Output = Result<(), OpError>> + Send;
+    /// Size and modification time of a file on the remote, as bisync would
+    /// list them.
+    fn stat_file(&self, rel: &str) -> impl Future<Output = Result<EntryStat, OpError>> + Send;
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -134,6 +139,16 @@ enum Local {
     Other,
 }
 
+/// Size and modification time of a regular file on disk.
+fn local_stat(path: &Path) -> Option<EntryStat> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::symlink_metadata(path).ok().filter(|m| m.is_file())?;
+    Some(EntryStat {
+        size: m.len() as i64,
+        mtime_ns: m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128,
+    })
+}
+
 fn local_kind(path: &Path) -> Local {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_file() => Local::File,
@@ -166,15 +181,43 @@ impl<R: Remote> Pusher<R> {
     }
 
     fn matches_listing(&self, l1: &Listing, rel: &str) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let Some(want) = l1.stat(rel) else {
-            return false;
+        l1.stat(rel).is_some() && l1.stat(rel) == local_stat(&self.abs(rel))
+    }
+
+    /// Record an upload of a file both listings already hold, so the next
+    /// pull finds it unchanged on both sides.
+    ///
+    /// Left out, the pull finds it changed on both and must decide whether the
+    /// two copies are the same. Where the remote has no size or hash to show
+    /// (a native Google Doc) it cannot, and declares a conflict on every edit.
+    ///
+    /// `sent` is the local file as it stood before the upload. If it has
+    /// changed since, what was sent is unknown and nothing is recorded: the
+    /// watcher will push the newer edit anyway. Nor is anything recorded
+    /// unless both listings can take it, since a pull that found only the
+    /// remote side changed would copy it back over the local file.
+    async fn record_upload(
+        &self,
+        rel: &str,
+        sent: Option<EntryStat>,
+        l1: &mut Listing,
+        l2: &mut Listing,
+    ) {
+        let Some(sent) = sent else { return };
+        if !(l1.contains(rel) && l2.contains(rel)) || local_stat(&self.abs(rel)) != Some(sent) {
+            return;
+        }
+        let remote = match self.remote.stat_file(rel).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::debug!(path = %rel, error = %e, "not recording upload: remote stat failed");
+                return;
+            }
         };
-        let Ok(m) = fs::symlink_metadata(self.abs(rel)) else {
-            return false;
-        };
-        let mtime = m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128;
-        m.is_file() && m.len() as i64 == want.size && mtime == want.mtime_ns
+        let (mut n1, mut n2) = (l1.clone(), l2.clone());
+        if n1.set_stat(rel, sent) && n2.set_stat(rel, remote) {
+            (*l1, *l2) = (n1, n2);
+        }
     }
 
     /// Carry `changes` out against the remote, patching the listings as
@@ -230,11 +273,13 @@ impl<R: Remote> Pusher<R> {
         .await;
 
         for p in &uploads {
+            let sent = local_stat(&self.abs(p));
             match self.remote.copy_file(p).await {
                 Ok(()) => {
                     rep.uploaded += 1;
                     st.known.insert(p.clone());
                     st.ids.set(p, identity::file_id(&self.abs(p)));
+                    self.record_upload(p, sent, &mut l1, &mut l2).await;
                 }
                 Err(e) if e.not_found => {
                     tracing::debug!(path = %p, "vanished before it could be uploaded");
@@ -634,6 +679,8 @@ mod tests {
     struct Mock {
         calls: Mutex<Vec<String>>,
         fail: Mutex<BTreeMap<String, OpError>>,
+        /// What `stat_file` answers; a path not here is "not found".
+        stats: Mutex<BTreeMap<String, EntryStat>>,
     }
 
     impl Mock {
@@ -665,6 +712,14 @@ mod tests {
         }
         async fn remove_dir(&self, rel: &str) -> Result<(), OpError> {
             self.record(format!("rmdir {rel}"))
+        }
+        async fn stat_file(&self, rel: &str) -> Result<EntryStat, OpError> {
+            self.stats
+                .lock()
+                .unwrap()
+                .get(rel)
+                .copied()
+                .ok_or_else(missing)
         }
     }
 
@@ -816,6 +871,65 @@ mod tests {
             .await;
         assert_eq!(r.uploaded, 2);
         assert_eq!(f.mock.calls(), ["copy Sub Dir/new.txt", "copy old.txt"]);
+    }
+
+    /// A Google Doc as Drive lists it: no size, no hash.
+    const GDOC: EntryStat = EntryStat {
+        size: -1,
+        mtime_ns: 1_796_385_476_209_000_000,
+    };
+
+    #[tokio::test]
+    async fn an_upload_of_a_synced_file_is_recorded_in_both_listings() {
+        // Otherwise the next pull sees it changed on both sides and, unable to
+        // compare a Google Doc, keeps a .conflictN copy of every edit.
+        let f = Fixture::new();
+        f.synced(&["Minutes.docx", "other.docx"]);
+        f.file("Minutes.docx");
+        f.mock
+            .stats
+            .lock()
+            .unwrap()
+            .insert("Minutes.docx".into(), GDOC);
+        let r = f.push(vec![dirty("Minutes.docx")]).await;
+        assert_eq!(r.uploaded, 1);
+        let local = local_stat(&f.root().join("Minutes.docx"));
+        assert_eq!(Listing::load(&f.l1()).unwrap().stat("Minutes.docx"), local);
+        assert_eq!(
+            Listing::load(&f.l2()).unwrap().stat("Minutes.docx"),
+            Some(GDOC)
+        );
+        // And the watcher's echo of that same file is now recognised as one.
+        let p = f.pusher();
+        assert!(
+            p.drop_echoes(vec![dirty("Minutes.docx")], &f.l1())
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_upload_is_not_recorded_if_the_remote_cannot_be_stat_ed() {
+        // Recording only the local side would make the pull copy the remote
+        // back over the file.
+        let f = Fixture::new();
+        f.synced(&["Minutes.docx"]);
+        f.file("Minutes.docx");
+        let (b1, b2) = (fs::read(f.l1()).unwrap(), fs::read(f.l2()).unwrap());
+        assert_eq!(f.push(vec![dirty("Minutes.docx")]).await.uploaded, 1);
+        assert_eq!(fs::read(f.l1()).unwrap(), b1);
+        assert_eq!(fs::read(f.l2()).unwrap(), b2);
+    }
+
+    #[tokio::test]
+    async fn an_upload_of_a_new_file_is_left_to_the_pull() {
+        let f = Fixture::new();
+        f.synced(&["old.docx"]);
+        f.file("new.docx");
+        f.mock.stats.lock().unwrap().insert("new.docx".into(), GDOC);
+        assert_eq!(f.push(vec![dirty("new.docx")]).await.uploaded, 1);
+        assert_eq!(f.l1_paths(), ["old.docx"]);
+        assert_eq!(f.l2_paths(), ["old.docx"]);
+        assert_eq!(f.known(), ["new.docx"]);
     }
 
     #[tokio::test]
