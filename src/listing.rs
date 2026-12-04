@@ -172,6 +172,42 @@ impl Listing {
         }
     }
 
+    /// Record a new size and modification time for the file `path`, keeping
+    /// its flags, ID and path. Returns whether it did.
+    ///
+    /// Only an entry without a hash is touched: a hash recorded for the old
+    /// content would contradict the new size and time, and a remote that has
+    /// hashes lets bisync see for itself that two copies are identical.
+    pub fn set_stat(&mut self, path: &str, st: EntryStat) -> bool {
+        let Some(line) = self
+            .lines
+            .iter_mut()
+            .find(|l| !l.is_dir && l.path.as_deref() == Some(path))
+        else {
+            return false;
+        };
+        let Some(q) = line.raw.rfind(" \"") else {
+            return false;
+        };
+        let (head, tail) = line.raw.split_at(q);
+        let mut f = head.split_whitespace();
+        let (Some(flags), Some(_size), Some(hash), Some(id), Some(_time)) =
+            (f.next(), f.next(), f.next(), f.next(), f.next())
+        else {
+            return false;
+        };
+        if hash != "-" {
+            return false;
+        }
+        // The layout of rclone's `fmt.Fprintf("%s %8d %s %s %s %q\n", …)`.
+        line.raw = format!(
+            "{flags} {:8} {hash} {id} {}{tail}",
+            st.size,
+            format_time_ns(st.mtime_ns)
+        );
+        true
+    }
+
     /// Drop the entry (file or directory) for `path`. Returns whether it was
     /// present.
     pub fn remove(&mut self, path: &str) -> bool {
@@ -231,6 +267,50 @@ fn parse_time_ns(t: &str) -> Option<i128> {
 
     let secs = days * 86_400 + hh * 3600 + mm * 60 + ss - sign * (off_h * 3600 + off_m * 60);
     Some(secs as i128 * 1_000_000_000 + nanos as i128)
+}
+
+/// Nanoseconds since the epoch → `2006-01-02T15:04:05.000000000+0000`, in UTC
+/// as bisync writes it.
+pub fn format_time_ns(ns: i128) -> String {
+    let secs = ns.div_euclid(1_000_000_000) as i64;
+    let nanos = ns.rem_euclid(1_000_000_000) as i64;
+    let (days, sod) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{nanos:09}+0000",
+        sod / 3600,
+        sod / 60 % 60,
+        sod % 60
+    )
+}
+
+/// An RFC 3339 time as rclone's rc reports it (`2026-12-04T11:57:56.209Z`,
+/// `…56-05:00`; any number of fractional digits) → nanoseconds since the epoch.
+pub fn parse_rfc3339_ns(t: &str) -> Option<i128> {
+    let (clock, zone) = if let Some(c) = t.strip_suffix('Z') {
+        (c, "+0000".to_string())
+    } else {
+        let i = t.len().checked_sub(6)?;
+        let (c, z) = t.split_at(i);
+        if !matches!(z.as_bytes()[0], b'+' | b'-') || z.as_bytes()[3] != b':' {
+            return None;
+        }
+        (c, format!("{}{}", &z[..3], &z[4..]))
+    };
+    let (whole, frac) = clock.split_once('.').unwrap_or((clock, ""));
+    if frac.len() > 9 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    parse_time_ns(&format!("{whole}.{frac:0<9}{zone}"))
 }
 
 struct Entry {
@@ -389,6 +469,51 @@ mod tests {
     const A: &str = "-        1234 md5:378840336ab14afa9c6b8d887e68a340 - 2026-01-01T00:00:00.000000000+0000 \"Quarterly Report.docx\"\n";
     const B: &str =
         "-           3 - - 2026-01-02T03:04:05.123456789+0000 \"Sub Dir/Nested.docx\"\n";
+
+    #[test]
+    fn set_stat_rewrites_size_and_time_of_a_hashless_entry() {
+        let mut l = Listing::parse(&format!("{HEADER}{A}{B}"));
+        let st = EntryStat {
+            size: -1,
+            mtime_ns: parse_time_ns("2026-12-04T11:57:56.209000000+0000").unwrap(),
+        };
+        assert!(l.set_stat("Sub Dir/Nested.docx", st));
+        assert_eq!(
+            l.to_text(),
+            format!(
+                "{HEADER}{A}-       -1 - - 2026-12-04T11:57:56.209000000+0000 \"Sub Dir/Nested.docx\"\n"
+            )
+        );
+        assert_eq!(l.stat("Sub Dir/Nested.docx"), Some(st));
+        // A hashed entry, or one that is not there, is left alone.
+        assert!(!l.set_stat("Quarterly Report.docx", st));
+        assert!(!l.set_stat("missing.docx", st));
+        assert!(l.to_text().contains(A));
+    }
+
+    #[test]
+    fn time_formatting_inverts_parsing() {
+        for t in [
+            "1970-01-01T00:00:00.000000000+0000",
+            "2000-02-29T23:59:59.999999999+0000",
+            "2026-12-04T11:57:56.209000000+0000",
+            "1969-12-31T23:59:59.500000000+0000",
+        ] {
+            assert_eq!(format_time_ns(parse_time_ns(t).unwrap()), t);
+        }
+    }
+
+    #[test]
+    fn rfc3339_from_rc() {
+        let want = parse_time_ns("2026-12-04T11:57:56.209000000+0000");
+        assert_eq!(parse_rfc3339_ns("2026-12-04T11:57:56.209Z"), want);
+        assert_eq!(parse_rfc3339_ns("2026-12-04T06:57:56.209-05:00"), want);
+        assert_eq!(
+            parse_rfc3339_ns("2026-12-04T11:57:56Z"),
+            parse_time_ns("2026-12-04T11:57:56.000000000+0000")
+        );
+        assert_eq!(parse_rfc3339_ns("garbage"), None);
+    }
 
     #[test]
     fn roundtrips_byte_for_byte() {

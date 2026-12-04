@@ -10,6 +10,7 @@ use rclone_sdk::{Error, types};
 use serde_json::json;
 
 use super::Rc;
+use crate::listing::{EntryStat, parse_rfc3339_ns};
 use crate::push::{OpError, Remote};
 
 pub struct RcRemote {
@@ -153,6 +154,27 @@ impl Remote for RcRemote {
             .await
             .map(|_| ())
             .map_err(from_sdk)
+    }
+
+    async fn stat_file(&self, rel: &str) -> Result<EntryStat, OpError> {
+        let body: types::OperationsStatBody =
+            serde_json::from_value(json!({ "fs": self.remote, "remote": rel }))
+                .map_err(|e| classify(e.to_string()))?;
+        let item = self
+            .rc
+            .client
+            .operations_stat(&body)
+            .await
+            .map_err(from_sdk)?
+            .into_inner()
+            .item
+            .ok_or_else(|| classify(format!("{rel}: object not found")))?;
+        let mtime_ns = parse_rfc3339_ns(&item.mod_time)
+            .ok_or_else(|| classify(format!("{rel}: unreadable ModTime {:?}", item.mod_time)))?;
+        Ok(EntryStat {
+            size: item.size,
+            mtime_ns,
+        })
     }
 }
 
