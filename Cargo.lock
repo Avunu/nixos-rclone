@@ -1222,9 +1222,9 @@ dependencies = [
 
 [[package]]
 name = "rclone-sdk"
-version = "1.75.2"
+version = "1.76.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0c7d04a72eb25d37c5300680e247dcefdbc1349e05c6168186a4f624f61ee1e"
+checksum = "8834ff06466c1d0b85e8c03e6ada377a8a9d31eec532ce82f0ba1d7209f42dd3"
 dependencies = [
  "base64 0.22.1",
  "bytes",
