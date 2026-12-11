@@ -164,7 +164,7 @@ jobs:
       # registers a post-build hook, which magic-nix-cache above already owns,
       # and would push every path built during the job. The explicit push below
       # sends the runtime closure instead.
-      - uses: cachix/cachix-action@v17
+      - uses: cachix/cachix-action@v18
         with:
           name: ${{ env.CACHIX_CACHE }}
           skipPush: true
