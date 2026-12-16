@@ -699,6 +699,9 @@ impl Pair {
 
     /// Run bisync, first clearing a lock that no run can still own.
     async fn bisync(&self, mode: Mode) -> Result<bisync::Report, bisync::Failure> {
+        if let Some(held) = bisync::check_lock(&self.cfg) {
+            return Err(held);
+        }
         match bisync::run(&self.rc, &self.cfg, mode).await {
             Err(bisync::Failure {
                 kind: FailureKind::Locked(lock),
