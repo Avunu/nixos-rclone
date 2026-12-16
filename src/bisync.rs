@@ -153,22 +153,28 @@ fn held_lock(text: &str) -> Option<PathBuf> {
     Some(PathBuf::from(&after[..end]))
 }
 
-/// Remove `lock` if no bisync run can still own it, reporting whether it did.
-///
-/// rclone reads an empty lock file as one that never expires, whatever
-/// `--max-lock` says, so without this an interrupted run that left one behind
-/// (or a copy that lost its contents) stops every later pull for good. It is
-/// abandoned once it is older than `maxLock`: a live run rewrites its lock with
-/// content before then. Listings are left alone, so the next pass reconciles
-/// from the last good state. With `maxLock` at 0 the user asked for locks to be
-/// honoured forever, so they are.
-pub fn remove_abandoned_lock(lock: &Path, cfg: &PairConfig) -> bool {
-    let params = params(cfg, Mode::Normal);
-    let Some(max_lock) = params["maxLock"]
+/// `--max-lock` as a duration, or `None` when it is 0 or off: the user asked
+/// for locks to be honoured forever, so none is ever abandoned.
+fn max_lock(cfg: &PairConfig) -> Option<Duration> {
+    params(cfg, Mode::Normal)["maxLock"]
         .as_str()
         .and_then(|s| crate::timespan::parse(s).ok())
         .filter(|d| !d.is_zero())
-    else {
+}
+
+/// Remove `lock` if no bisync run can still own it, reporting whether it did.
+///
+/// An empty lock file is what an interrupted run (or a copy that lost its
+/// contents) leaves behind. rclone before 1.76.1 reads it as one that never
+/// expires, whatever `--max-lock` says, so it would stop every later pull for
+/// good; 1.76.1 and later treat it as expired, but then set the listings aside
+/// as untrusted, which locks the pair out until a resync. Either way the lock
+/// is better removed here, first. It is abandoned once it is older than
+/// `maxLock`: a live run rewrites its lock with content before then. Listings
+/// are left alone, so the next pass reconciles from the last good state. With
+/// `maxLock` at 0 the user asked for locks to be honoured forever, so they are.
+pub fn remove_abandoned_lock(lock: &Path, cfg: &PairConfig) -> bool {
+    let Some(max_lock) = max_lock(cfg) else {
         return false;
     };
     let abandoned = std::fs::metadata(lock).is_ok_and(|m| {
@@ -187,6 +193,42 @@ pub fn remove_abandoned_lock(lock: &Path, cfg: &PairConfig) -> bool {
             false
         }
     }
+}
+
+/// The lock file of this pair's bisync session, if there is one.
+///
+/// It sits beside the listings, named for the same session. A pair without
+/// listings (never synced, or locked out) has none to find.
+fn lock_path(cfg: &PairConfig) -> Option<PathBuf> {
+    let (listing, _) = listing_paths(cfg)?;
+    let name = listing.file_name()?.to_str()?.strip_suffix(".path1.lst")?;
+    let lock = cfg.workdir.join(format!("{name}.lck"));
+    lock.exists().then_some(lock)
+}
+
+/// Settle an empty lock file before rclone sees it.
+///
+/// rclone 1.76.1 and later treat an empty lock as expired when `--max-lock` is
+/// set, and mark the listings untrusted on the way: a lock that may still be
+/// live would cost the pair a resync. So an old one is removed (see
+/// [`remove_abandoned_lock`]), and a recent one stops the pass here, as
+/// [`FailureKind::Locked`], without running rclone at all. Locks with content
+/// are left to rclone, which reads their expiry.
+pub fn check_lock(cfg: &PairConfig) -> Option<Failure> {
+    max_lock(cfg)?;
+    let lock = lock_path(cfg)?;
+    if std::fs::metadata(&lock).ok()?.len() != 0 {
+        return None;
+    }
+    if remove_abandoned_lock(&lock, cfg) {
+        tracing::warn!(pair = %cfg.name, lock = %lock.display(), "removed an empty lock file abandoned by an interrupted run");
+        return None;
+    }
+    Some(Failure {
+        kind: FailureKind::Locked(lock.clone()),
+        message: format!("{PRIOR_LOCK}{}", lock.display()),
+        report: Report::default(),
+    })
 }
 
 /// The most informative one-liner from a failed run's log: rclone's own
@@ -473,6 +515,62 @@ mod tests {
         // Already gone.
         std::fs::remove_file(&lock).unwrap();
         assert!(!remove_abandoned_lock(&lock, &cfg));
+    }
+
+    /// A pair that has synced once: its listings, and so its lock's name.
+    fn synced_pair(dir: &Path, extra: &str) -> (PairConfig, PathBuf) {
+        let json = crate::config::tests::PAIR
+            .replace("\"extraParams\": {}", extra)
+            .replace("/home/alice/.cache/rclone/bisync", &dir.to_string_lossy())
+            .replace("/home/alice/.ssh", "/home/alice/ssh dir");
+        let cfg = File::parse(&json).unwrap().into_pair().unwrap();
+        let base = dir.join("home_alice_ssh_dir..webdav_ssh");
+        std::fs::write(format!("{}.path1.lst", base.display()), "").unwrap();
+        std::fs::write(format!("{}.path2.lst", base.display()), "").unwrap();
+        (cfg, dir.join("home_alice_ssh_dir..webdav_ssh.lck"))
+    }
+
+    fn write_lock(lock: &Path, body: &str, age: Duration) {
+        std::fs::write(lock, body).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(lock)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+    }
+
+    #[test]
+    fn an_empty_lock_is_settled_before_rclone_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cfg, lock) = synced_pair(dir.path(), "\"extraParams\": {}"); // maxLock 5m
+        assert!(check_lock(&cfg).is_none(), "no lock");
+
+        // Recent: may be live, so the pass stops without running rclone.
+        write_lock(&lock, "", Duration::from_secs(60));
+        let f = check_lock(&cfg).expect("held");
+        assert!(matches!(&f.kind, FailureKind::Locked(l) if *l == lock));
+        assert!(f.to_string().contains(lock.to_str().unwrap()));
+        assert!(lock.exists(), "must not be removed");
+
+        // Old: abandoned, removed, and the pass goes ahead.
+        write_lock(&lock, "", Duration::from_secs(3600));
+        assert!(check_lock(&cfg).is_none());
+        assert!(!lock.exists());
+
+        // With content: rclone reads its expiry itself.
+        write_lock(&lock, "{\"PID\":\"1\"}", Duration::from_secs(3600));
+        assert!(check_lock(&cfg).is_none());
+        assert!(lock.exists());
+    }
+
+    #[test]
+    fn an_empty_lock_is_left_to_rclone_when_max_lock_gives_no_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cfg, lock) = synced_pair(dir.path(), "\"extraParams\": {\"maxLock\": \"0\"}");
+        write_lock(&lock, "", Duration::from_secs(3600));
+        assert!(check_lock(&cfg).is_none());
+        assert!(lock.exists());
     }
 
     #[test]
