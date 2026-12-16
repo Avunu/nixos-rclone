@@ -55,7 +55,7 @@ jobs:
         run: |
           echo "$HOME/.nix-profile/bin" >> "$GITHUB_PATH"
           echo "${XDG_STATE_HOME:-$HOME/.local/state}/nix/profile/bin" >> "$GITHUB_PATH"
-      - uses: cachix/cachix-action@v17
+      - uses: cachix/cachix-action@v18
         with:
           name: ${{ env.CACHIX_CACHE }}
           skipPush: true
