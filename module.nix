@@ -971,6 +971,7 @@ in
       system.checks = [ validatedDaemonConfig ];
 
       nix.settings = mkIf cfg.binaryCache.enable {
+        # The cache keeps its original name (nixos-rclone); Cachix caches cannot be renamed.
         substituters = [ "https://nixos-rclone.cachix.org?priority=41" ];
         trusted-public-keys = [ "nixos-rclone.cachix.org-1:y67XDcu9PSJL5n6GnU3Ju+PPCZh3JETrfwpxm9AndzE=" ];
       };

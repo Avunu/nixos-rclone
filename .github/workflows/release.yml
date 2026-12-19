@@ -14,6 +14,7 @@ permissions:
   contents: read
 
 env:
+  # The cache keeps its original name; Cachix caches cannot be renamed.
   CACHIX_CACHE: nixos-rclone
 
 jobs:

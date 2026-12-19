@@ -1,4 +1,4 @@
-//! Supervisor daemon for the nixos-rclone NixOS module.
+//! Supervisor daemon for the rclone-nix NixOS module.
 //!
 //! The NixOS module serialises its option tree to JSON (see [`config`]); every
 //! subcommand of the binary reads that file and nothing else.

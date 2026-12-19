@@ -2,7 +2,8 @@
   description = "NixOS module for rclone FUSE mounts and event-driven bidirectional sync, with markdown/docx conversion";
 
   # The project's public binary cache, filled by CI from main. Only honoured
-  # for trusted users who accept it (--accept-flake-config).
+  # for trusted users who accept it (--accept-flake-config). The cache keeps its
+  # original name (nixos-rclone): Cachix caches cannot be renamed.
   nixConfig = {
     extra-substituters = [ "https://nixos-rclone.cachix.org" ];
     extra-trusted-public-keys = [
