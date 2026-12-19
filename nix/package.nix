@@ -44,8 +44,8 @@ rustPlatform.buildRustPackage {
   nativeCheckInputs = [ rclone ];
 
   meta = {
-    description = "Supervisor daemon for the nixos-rclone module";
-    homepage = "https://github.com/Avunu/nixos-rclone";
+    description = "Supervisor daemon for the rclone-nix module";
+    homepage = "https://github.com/Avunu/rclone-nix";
     license = lib.licenses.mit;
     mainProgram = "rclone-remotes";
     platforms = lib.platforms.linux;

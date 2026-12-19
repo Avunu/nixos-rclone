@@ -7,7 +7,7 @@ tags: [mounts, bisync, google-drive]
 updated: 2026-11-24
 ---
 
-`nixos-rclone` is a NixOS module plus a small Rust daemon (`rclone-remotes`) that turns rclone remotes into declarative NixOS configuration. Use it when you want cloud or NAS storage to appear as ordinary folders: either as live, on-demand mounts, or as local copies that stay in two-way sync.
+`rclone-nix` is a NixOS module plus a small Rust daemon (`rclone-remotes`) that turns rclone remotes into declarative NixOS configuration. Use it when you want cloud or NAS storage to appear as ordinary folders: either as live, on-demand mounts, or as local copies that stay in two-way sync.
 
 It gives you two kinds of resource, both configured under `services.rclone-remotes`:
 
@@ -22,7 +22,7 @@ Add the flake as an input, follow your own nixpkgs, and import the module:
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    rclone-remotes.url = "github:Avunu/nixos-rclone";
+    rclone-remotes.url = "github:Avunu/rclone-nix";
     rclone-remotes.inputs.nixpkgs.follows = "nixpkgs";
   };
 

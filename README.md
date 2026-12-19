@@ -1,4 +1,4 @@
-# nixos-rclone
+# rclone-nix
 
 A NixOS module, backed by a small Rust daemon (`rclone-remotes`), providing:
 
@@ -59,7 +59,7 @@ Add the flake input and import the module:
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    rclone-remotes.url = "github:Avunu/nixos-rclone";
+    rclone-remotes.url = "github:Avunu/rclone-nix";
     rclone-remotes.inputs.nixpkgs.follows = "nixpkgs";
   };
 
@@ -533,7 +533,7 @@ it. The module is built with *your* `pkgs`, so cache hits need your nixpkgs to
 be this flake's locked one:
 
 ```nix
-inputs.rclone-remotes.url = "github:Avunu/nixos-rclone";
+inputs.rclone-remotes.url = "github:Avunu/rclone-nix";
 inputs.nixpkgs.follows = "rclone-remotes/nixpkgs";
 ```
 

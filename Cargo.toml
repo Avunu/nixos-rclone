@@ -3,9 +3,9 @@ name = "rclone-remotes"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.93"
-description = "Supervisor daemon for the nixos-rclone NixOS module: rclone rc API, filesystem watching, markdown/docx conversion"
+description = "Supervisor daemon for the rclone-nix NixOS module: rclone rc API, filesystem watching, markdown/docx conversion"
 license = "MIT"
-repository = "https://github.com/Avunu/nixos-rclone"
+repository = "https://github.com/Avunu/rclone-nix"
 publish = false
 
 [lib]
